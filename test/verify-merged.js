@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const {
   parseCSV, buildResults, buildCleanResults, dedupKey,
-  computePRs, computeSeasonBests, SEASONS, csvUrl,
+  computePRs, computeSeasonBests, SEASONS, ARCHIVE_THROUGH_YEAR, csvUrl,
 } = require('../app.js');
 
 (async () => {
@@ -25,8 +25,8 @@ const {
   // merge by year cutoff (mirror loadAll): archive <=2022, sheet >=2023
   const merged = [];
   let arch = 0, sh = 0;
-  for (const r of archive) if (!r.date || r.date.getFullYear() <= 2022) { merged.push(r); arch++; }
-  for (const r of sheet) if (!r.date || r.date.getFullYear() >= 2023) { merged.push(r); sh++; }
+  for (const r of archive) if (!r.date || r.date.getFullYear() <= ARCHIVE_THROUGH_YEAR) { merged.push(r); arch++; }
+  for (const r of sheet) if (!r.date || r.date.getFullYear() >= ARCHIVE_THROUGH_YEAR + 1) { merged.push(r); sh++; }
   console.log(`Merged: ${merged.length} (archive<=2022: ${arch}, sheet>=2023: ${sh})`);
   const deduped = 0, added = sh;
 
@@ -38,7 +38,7 @@ const {
 
   console.log('\n--- Personal bests (with wind + legality) ---');
   for (const [ev, r] of Object.entries(prs)) {
-    console.log(`  ${ev.padEnd(20)} ${(r.mark + (r.wind ? ' ' + r.wind : '')).padEnd(14)} ${r.windAided ? 'WIND-AIDED ' : ''}${r.meet} (${r.date.getFullYear()})`);
+    console.log(`  ${ev.padEnd(20)} ${(r.mark + (r.wind ? ' ' + r.wind : '')).padEnd(14)} ${r.windAided ? 'WIND-AIDED ' : ''}${r.meet} (${r.date ? r.date.getFullYear() : '?'})`);
   }
 
   // checks

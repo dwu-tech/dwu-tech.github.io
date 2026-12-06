@@ -1,6 +1,6 @@
 // Verification harness — fetches the live sheet and runs the app's parsing logic.
 // Run: node test/verify.js
-const { parseCSV, buildResults, computePRs, computeSeasonBests, SEASONS, csvUrl, PARSE_WARNINGS } = require('../app.js');
+const { parseCSV, buildResults, computePRs, computeSeasonBests, SEASONS, csvUrl, PARSE_WARNINGS, localIsoDate } = require('../app.js');
 
 (async () => {
   const rawRows = {};
@@ -24,7 +24,7 @@ const { parseCSV, buildResults, computePRs, computeSeasonBests, SEASONS, csvUrl,
   console.log('\n--- Sample parsed marks (first 15 with marks) ---');
   for (const r of withMark.slice(0, 15)) {
     console.log(
-      `${(r.date ? r.date.toISOString().slice(0, 10) : '??????????')}  ` +
+      `${(r.date ? localIsoDate(r.date) : '??????????')}  ` +
       `${r.season}  ${r.event.padEnd(14)}  ${(r.mark + (r.wind ? ' ' + r.wind : '')).padEnd(14)}  ${r.env.padEnd(8)}  ${r.meet}`
     );
   }

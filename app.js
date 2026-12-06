@@ -12,6 +12,7 @@ const ARCHIVE_THROUGH_YEAR = 2022;
 // Each tab = one season. startYear is used to infer the year for dates
 // written without one (e.g. "05/9"). Oct–Dec -> startYear, Jan–Sep -> startYear+1.
 const SEASONS = [
+  { gid: '565160942',  label: '2026\u201327', startYear: 2026 },
   { gid: '12857418',   label: '2025\u201326', startYear: 2025 },
   { gid: '710451721',  label: '2024\u201325', startYear: 2024 },
   { gid: '1292685659', label: '2023\u201324', startYear: 2023 },
@@ -23,12 +24,14 @@ const csvUrl = (gid) =>
 
 // Rows whose parsed mark count didn't match their event count (data to clean up).
 const PARSE_WARNINGS = [];
+// Season labels whose Google Sheet tab failed to load.
+const FAILED_TABS = [];
 
 /* ------------------------------ CSV parsing ------------------------------ */
 // Handles quoted fields, escaped quotes, commas and newlines inside quotes.
 function parseCSV(text) {
   const rows = [];
-  let row = [], field = '', i = 0, inQuotes = false;
+  let row = [], field = '', i = text.charCodeAt(0) === 0xFEFF ? 1 : 0, inQuotes = false;
   while (i < text.length) {
     const c = text[i];
     if (inQuotes) {
@@ -49,85 +52,156 @@ function parseCSV(text) {
 }
 
 /* --------------------------- Event normalization -------------------------- */
+const MULTI_WORD_EVENT_RE = /\b(?:high\s+jump|long\s+jump|triple\s+jump|shot\s+put|pole\s+vault|weight\s+throw|hammer\s+throw|discus\s+throw|javelin\s+throw|4x\d+\s*(?:m\s*)?(?:shuttle\s+hurdles?|relay)|\d+\s*(?:m|meters?)?\s*hurdles?|\d+\s+meters?)\b/gi;
+
+// Split an Events cell into individual event tokens without breaking multi-word
+// event names like "High Jump", "60m Hurdles", or "4x400 Relay".
+function splitEvents(eventsRaw) {
+  const kept = [];
+  const protectedStr = (eventsRaw || '').replace(MULTI_WORD_EVENT_RE, (m) => {
+    kept.push(m.replace(/\s+/g, ' ').trim());
+    return `\u0000${kept.length - 1}\u0000`;
+  });
+  return protectedStr
+    .split(/[\s,]+/)
+    .filter(Boolean)
+    .map((t) => /^\u0000(\d+)\u0000$/.test(t) ? kept[+t.replace(/\u0000/g, '')] : t);
+}
+
 function normalizeEvent(raw) {
   let e = (raw || '').trim();
   if (!e) return '';
-  const key = e.toLowerCase().replace(/\s|meters?|m\b/g, '').replace(/\.$/, '');
+  const key = e.toLowerCase()
+    .replace(/\s|meters?|m\b/g, '')
+    .replace(/\.$/, '')
+    .replace(/hurdle$/, 'hurdles');
   const map = {
-    '60': '60m', '60h': '60m Hurdles',
-    '100': '100m', '100h': '100m Hurdles',
-    '110h': '110m Hurdles',
-    '200': '200m', '300': '300m', '400': '400m',
+    '55': '55m', '55h': '55m Hurdles', '55hurdles': '55m Hurdles',
+    '60': '60m', '60h': '60m Hurdles', '60hurdles': '60m Hurdles',
+    '65h': '65m Hurdles', '65hurdles': '65m Hurdles',
+    '100': '100m', '100h': '100m Hurdles', '100hurdles': '100m Hurdles',
+    '110h': '110m Hurdles', '110hurdles': '110m Hurdles',
+    '150': '150m', '200': '200m', '300': '300m',
+    '300h': '300m Hurdles', '300hurdles': '300m Hurdles',
+    '400': '400m', '400h': '400m Hurdles', '400hurdles': '400m Hurdles',
     '500': '500m', '600': '600m', '800': '800m',
-    'lj': 'Long Jump', 'tj': 'Triple Jump', 'hj': 'High Jump',
-    'sp': 'Shot Put', 'shot': 'Shot Put',
+    '1000': '1000m', '1500': '1500m', '1600': '1600m',
+    '3000': '3000m', '3200': '3200m', 'mile': 'Mile',
+    '4x100relay': '4x100 Relay', '4x200relay': '4x200 Relay',
+    '4x400relay': '4x400 Relay', '4x800relay': '4x800 Relay',
+    '4x110shuttlehurdles': '4x110 Shuttle Hurdles',
+    'lj': 'Long Jump', 'longjump': 'Long Jump',
+    'tj': 'Triple Jump', 'triplejump': 'Triple Jump',
+    'hj': 'High Jump', 'highjump': 'High Jump',
+    'pv': 'Pole Vault', 'polevault': 'Pole Vault',
+    'sp': 'Shot Put', 'shot': 'Shot Put', 'shotput': 'Shot Put',
+    'wt': 'Weight Throw', 'weightthrow': 'Weight Throw',
+    'hammerthrow': 'Hammer Throw',
+    'discus': 'Discus', 'discusthrow': 'Discus',
+    'javelin': 'Javelin', 'javelinthrow': 'Javelin',
   };
   if (map[key]) return map[key];
   // fall back: title-case the raw token
-  return e.replace(/\b\w/g, (m) => m.toUpperCase());
+  return e.toLowerCase().replace(/\b\w/g, (m) => m.toUpperCase());
 }
 
-const FIELD_EVENTS = new Set(['Long Jump', 'Triple Jump', 'High Jump', 'Shot Put']);
+const FIELD_EVENTS = new Set([
+  'Long Jump', 'Triple Jump', 'High Jump', 'Pole Vault',
+  'Shot Put', 'Weight Throw', 'Hammer Throw', 'Discus', 'Javelin',
+]);
 const isFieldEvent = (ev) => FIELD_EVENTS.has(ev);
 
 // Events where wind is measured and >+2.0 m/s makes a mark wind-aided (illegal for records).
-const WIND_EVENTS = new Set(['100m', '200m', '100m Hurdles', '110m Hurdles', 'Long Jump', 'Triple Jump']);
+const WIND_EVENTS = new Set([
+  '100m', '200m', '65m Hurdles', '100m Hurdles', '110m Hurdles', 'Long Jump', 'Triple Jump',
+]);
 const WIND_LEGAL_LIMIT = 2.0;
 
+function formatWind(rawWind) {
+  let w = (rawWind || '').replace(/\s+/g, '');
+  if (!w) return '';
+  if (w[0] !== '+' && w[0] !== '-') w = '+' + w;
+  return w.replace(/^([+-])\./, '$10.');
+}
+
 /* ------------------------------ Mark parsing ------------------------------ */
-// Returns { display, wind, value, valid } where value is comparable
-// (seconds for track, inches for field). Lower is better for track,
+// Returns { display, wind, windValue, value, valid, handTimed } where value is
+// comparable (seconds for track, inches for field). Lower is better for track,
 // higher is better for field.
 function parseMark(raw, eventName) {
   const s = (raw || '').trim();
-  if (!s) return { display: '', wind: '', windValue: null, value: null, valid: false };
+  if (!s) return { display: '', wind: '', windValue: null, value: null, valid: false, handTimed: false };
 
   // Wind: optional sign, decimal, optionally in parens. Examples: (4.2) +1.8 -.2 "+ 0.5"
   let wind = '';
-  const windMatch = s.match(/\(\s*([+-]?\.?\d+(?:\.\d+)?)\s*\)|(?:^|\s)([+-]\s?\.?\d+(?:\.\d+)?)(?:\s|$)/);
+  let body = s.replace(/\(\s*nwi\s*\)/ig, ' ');
+  const windMatch = body.match(/\(\s*([+-]?\s*\.?\d+(?:\.\d+)?)\s*\)|(?:^|\s)([+-]\s?\.?\d+(?:\.\d+)?)(?=\s|$)/);
   if (windMatch) {
-    const w = (windMatch[1] || windMatch[2] || '').replace(/\s+/g, '');
-    if (w) wind = (w[0] === '+' || w[0] === '-') ? w : '+' + w;
+    wind = formatWind(windMatch[1] || windMatch[2] || '');
+    body = body.replace(windMatch[0], ' ');
   }
-  const windValue = wind ? parseFloat(wind) : null;
+  body = body.replace(/\s+/g, ' ').trim();
+  let windValue = wind ? parseFloat(wind) : null;
+
+  // Fallback for a trailing bare unsigned wind after a mark (e.g. "23.68 1.9").
+  const takeTrailingBareWind = (rest) => {
+    if (wind) return;
+    const bw = rest.match(/^\s*(\.?\d+(?:\.\d+)?)\s*$/);
+    if (bw && parseFloat(bw[1]) < 10) {
+      wind = formatWind(bw[1]);
+      windValue = parseFloat(wind);
+    }
+  };
 
   if (isFieldEvent(eventName)) {
     // Feet/inches: 40' 3''  or 18' 4"  -> inches
-    const fi = s.match(/(\d+)\s*'\s*(\d+(?:\.\d+)?)?/);
+    const fi = body.match(/(\d+)\s*['\u2019]\s*(\d+(?:\.\d+)?)?/);
     if (fi) {
       const feet = parseFloat(fi[1]);
       const inch = fi[2] ? parseFloat(fi[2]) : 0;
       const totalIn = feet * 12 + inch;
-      return { display: s.replace(/\s+/g, ' ').trim(), wind, windValue, value: totalIn, valid: true };
+      return { display: body, wind, windValue, value: totalIn, valid: true, handTimed: false };
     }
-    // metric height/distance like 1.50 or 12.51m -> store value in inches (comparable to feet/inches)
-    const m = s.match(/(\d+\.\d+)/);
-    if (m) return { display: m[1] + 'm', wind, windValue, value: parseFloat(m[1]) * 39.3701, valid: true };
-    return { display: s.trim(), wind, windValue, value: null, valid: false };
+    // metric height/distance like 1.50, 2m, or 12.51m -> store value in inches (comparable to feet/inches)
+    const m = body.match(/(\d+(?:\.\d+)?\s*m\b|\d+\.\d+)/i);
+    if (m) {
+      const numStr = m[1].replace(/\s*m$/i, '');
+      takeTrailingBareWind(body.slice(m.index + m[0].length));
+      return { display: numStr + 'm', wind, windValue, value: parseFloat(numStr) * 39.3701, valid: true, handTimed: false };
+    }
+    return { display: body, wind, windValue, value: null, valid: false, handTimed: false };
   }
 
   // Track: leading time. Handles 7.58, 11.93, 56.25, 1:52.3, "11.4h", "23.23ht"
-  const t = s.match(/(\d+:)?(\d{1,3}(?:\.\d+)?)\s*(h|ht|hy)?/i);
+  const t = body.match(/(\d+:)?(\d{1,3}(?:\.\d+)?)(?:\s*(h|ht|hy)\b)?/i);
   if (t) {
     const min = t[1] ? parseInt(t[1], 10) : 0;
     const sec = parseFloat(t[2]);
     const handTimed = !!t[3];
     let display = (t[1] ? t[1] : '') + t[2];
     if (handTimed) display += 'h';
+    takeTrailingBareWind(body.slice(t.index + t[0].length));
     return { display, wind, windValue, value: min * 60 + sec, valid: true, handTimed };
   }
-  return { display: s.trim(), wind, windValue, value: null, valid: false };
+  return { display: body, wind, windValue, value: null, valid: false, handTimed: false };
 }
 
 /* ------------------------- Indoor / outdoor guess ------------------------- */
-function seasonEnv(eventName, monthIdx, meetName) {
+const INDOOR_EVENTS = new Set([
+  '55m', '55m Hurdles', '60m', '60m Hurdles', '300m', '500m', '600m', 'Weight Throw',
+]);
+const OUTDOOR_EVENTS = new Set([
+  '100m', '65m Hurdles', '100m Hurdles', '110m Hurdles', '300m Hurdles', '400m Hurdles',
+  '4x100 Relay', '4x110 Shuttle Hurdles', 'Discus', 'Javelin',
+]);
+
+function seasonEnv(eventName, monthIdx, meetName, meetHasOutdoor = false) {
   const mn = (meetName || '').toLowerCase();
   if (mn.includes('indoor')) return 'Indoor';
   if (mn.includes('outdoor')) return 'Outdoor';
-  if (eventName === '60m' || eventName === '60m Hurdles' ||
-      eventName === '300m' || eventName === '500m' || eventName === '600m') return 'Indoor';
-  if (eventName === '100m' || eventName === '100m Hurdles' ||
-      eventName === '110m Hurdles') return 'Outdoor';
+  if (meetHasOutdoor) return 'Outdoor';
+  if (INDOOR_EVENTS.has(eventName)) return 'Indoor';
+  if (OUTDOOR_EVENTS.has(eventName)) return 'Outdoor';
   // month fallback (monthIdx 0-11): Nov–Mar indoor
   return (monthIdx >= 10 || monthIdx <= 2) ? 'Indoor' : 'Outdoor';
 }
@@ -135,7 +209,7 @@ function seasonEnv(eventName, monthIdx, meetName) {
 /* ------------------------------ Date parsing ------------------------------ */
 function parseDate(raw, startYear) {
   const s = (raw || '').trim();
-  const m = s.match(/(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?/);
+  const m = s.match(/\b(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\b/);
   if (!m) return null;
   const month = parseInt(m[1], 10);
   const day = parseInt(m[2], 10);
@@ -146,10 +220,13 @@ function parseDate(raw, startYear) {
   } else {
     year = (month >= 10) ? startYear : startYear + 1;
   }
-  return new Date(year, month - 1, day);
+  const d = new Date(year, month - 1, day);
+  if (d.getFullYear() !== year || d.getMonth() !== month - 1 || d.getDate() !== day) return null;
+  return d;
 }
 
-const NON_RESULT = /^(n\/?a|cancelled|canceled|dns|dnf|sick|registration)/i;
+const NON_RESULT = /^(n\/?a|cancelled|canceled|dns|dnf|sick|scratched|scr|tbd|registration)/i;
+const WHOLE_NON_RESULT = /^(n\/?a|cancelled|canceled|dns|dnf|sick|scratched|scr|tbd|registration\b.*)$/i;
 
 // Competition-season year for a row (a string like "2024"). Nov/Dec roll into the
 // next year to match track season grouping. Indoor/Outdoor is tracked separately (env).
@@ -163,21 +240,25 @@ function seasonLabel(date, env, fallbackYear) {
 /* --------------------------- Row -> result rows --------------------------- */
 // Split a results string into per-event chunks. Handles both comma- and
 // space-separated marks, wind readings (signed or parenthesized), and
-// feet/inches jump marks like "40' 3''". `expectedCount` is used to fold
-// stray bare-number wind tokens back into the preceding mark.
-const JUMP_RE = /\d+\s*'\s*\d+(?:\.\d+)?\s*''?/g;
+// feet/inches jump marks like "40' 3''" or `5' 4"`. `expectedCount` is used to
+// fold stray bare-number wind tokens back into the preceding mark.
+const JUMP_RE = /\d+\s*['\u2019]\s*\d+(?:\.\d+)?\s*(?:''?|["\u201D])?/g;
 function splitResults(resultsStr, expectedCount) {
-  // 1) Protect feet/inches marks (they contain spaces) with placeholders.
+  // 1) Protect feet/inches marks (they contain spaces) with placeholders, and
+  //    collapse stray spaces inside winds like "( 1.2 )" or "+ 0.5".
   const jumps = [];
-  const s = resultsStr.replace(JUMP_RE, (m) => {
-    jumps.push(m.replace(/\s+/g, ' ').trim());
-    return `\u0000${jumps.length - 1}\u0000`;
-  });
+  const s = resultsStr
+    .replace(JUMP_RE, (m) => {
+      jumps.push(m.replace(/\s+/g, ' ').trim());
+      return `\u0000${jumps.length - 1}\u0000`;
+    })
+    .replace(/\(\s*([+-]?)\s*(\.?\d+(?:\.\d+)?)\s*\)/g, '($1$2)')
+    .replace(/(^|[\s,])([+-])\s+(\.?\d(?:\.\d+)?)(?=$|[\s,])/g, '$1$2$3');
 
   // 2) Tokenize on commas and whitespace.
   const toks = s.split(/[\s,]+/).filter(Boolean);
   const isJump = (t) => /^\u0000(\d+)\u0000$/.test(t);
-  const isWind = (t) => /^[\(+\-]/.test(t);           // (4.2) +1.8 -.2
+  const isWind = (t) => /^(?:\([+-]?\.?\d|\(nwi\)$|[+-]\.?\d)/i.test(t); // (4.2) +1.8 -.2 (NWI)
   const restore = (t) => isJump(t) ? jumps[+t.replace(/\u0000/g, '')] : t;
 
   // 3) Group: marks start chunks; winds attach to the current chunk.
@@ -189,11 +270,12 @@ function splitResults(resultsStr, expectedCount) {
   }
 
   // 4) If we over-split (bare unsigned wind mistaken for a mark), fold small
-  //    bare numbers into the previous chunk until the count matches events.
+  //    bare numbers into the previous chunk (in parens so parseMark reads wind)
+  //    until the count matches events.
   const isBareWind = (t) => /^-?\.?\d+(?:\.\d+)?$/.test(t) && Math.abs(parseFloat(t)) < 10;
   for (let i = chunks.length - 1; i > 0 && chunks.length > expectedCount; i--) {
     if (isBareWind(chunks[i])) {
-      chunks[i - 1] += ' ' + chunks[i];
+      chunks[i - 1] += ` (${chunks[i]})`;
       chunks.splice(i, 1);
     }
   }
@@ -206,34 +288,41 @@ function buildResults(rawRows) {
   for (const season of SEASONS) {
     const rows = rawRows[season.gid];
     if (!rows) continue;
+    const fallbackYear = season.startYear + 1;
 
     for (let r = 0; r < rows.length; r++) {
       let cells = rows[r].slice();
-      if (cells.length < 7) continue;
+      if (cells.length < 2) continue;
 
       // gid=0 has header labels merged into the first data row.
-      // Strip a leading "Date " / "Meet Name " / "Events " / "Results " label.
-      cells = cells.map((c) => c.replace(/^(Date|Meet Name|Events|Entry Fee|Misc Fee|Results)\s+/i, '').trim());
+      // Strip a leading "Date " / "Meet Name " / "Events " / "Results " label only on that merged header row.
+      if (r === 0 && /^date\s+/i.test((cells[0] || '').trim())) {
+        cells = cells.map((c) => c.replace(/^(Date|Meet Name|Events|Entry Fee|Misc Fee|Results)\s+/i, '').trim());
+      } else {
+        cells = cells.map((c) => (c || '').trim());
+      }
 
-      const dateRaw = cells[0];
-      const meet = (cells[1] || '').trim();
-      const eventsRaw = (cells[3] || '').trim();
-      const resultsRaw = (cells[6] || '').trim();
-      const linkRaw = (cells[7] || '').trim(); // optional Link column
+      const dateRaw = cells[0] || '';
+      const meet = cells[1] || '';
+      const eventsRaw = cells[3] || '';
+      const resultsRaw = cells[6] || '';
+      const linkRaw = cells[7] || ''; // optional Link column
 
-      // skip header, blank, and fee-total rows
-      if (/^date$/i.test(dateRaw) || (!dateRaw && !meet)) continue;
-      if (!meet) continue;
+      // skip header, blank, fee-total, and undated section-divider rows
+      if (/^date$/i.test(dateRaw) || !meet) continue;
       const date = parseDate(dateRaw, season.startYear);
+      if (!date && !eventsRaw && !resultsRaw) continue;
 
-      const events = eventsRaw.split(/[\s,]+/).map((e) => e.trim()).filter(Boolean);
+      const events = splitEvents(eventsRaw);
       // meets with no usable events/results (upcoming, cancelled, sick, etc.)
-      if (!events.length || NON_RESULT.test(eventsRaw) || !resultsRaw) {
+      if (!events.length || NON_RESULT.test(eventsRaw) || !resultsRaw || WHOLE_NON_RESULT.test(resultsRaw)) {
         const env = seasonEnv('', date ? date.getMonth() : 0, meet);
         results.push({
-          date, meet, season: seasonLabel(date, env, season.startYear),
+          date, meet, season: seasonLabel(date, env, fallbackYear),
           event: '', eventRaw: eventsRaw, mark: '', wind: '',
-          value: null, env, place: '', round: '', link: linkRaw,
+          value: null, field: false, handTimed: false,
+          windValue: null, windAided: false,
+          env, place: '', round: '', link: linkRaw,
           status: statusOf(eventsRaw, resultsRaw, date), source: 'sheet',
         });
         continue;
@@ -244,13 +333,18 @@ function buildResults(rawRows) {
         PARSE_WARNINGS.push({ season: season.label, meet, eventsRaw, resultsRaw,
           events: events.length, marks: chunks.length });
       }
+      const normEvents = events.map(normalizeEvent);
+      const parsedMarks = normEvents.map((ev, k) => parseMark(chunks[k] || '', ev));
+      const meetHasOutdoor = normEvents.some((ev) => OUTDOOR_EVENTS.has(ev)) ||
+        parsedMarks.some((p) => p.windValue != null && p.windValue !== 0);
+      const monthIdx = date ? date.getMonth() : 0;
+
       for (let k = 0; k < events.length; k++) {
-        const ev = normalizeEvent(events[k]);
-        const parsed = parseMark(chunks[k] || '', ev);
-        const monthIdx = date ? date.getMonth() : 0;
-        const env = seasonEnv(ev, monthIdx, meet);
+        const ev = normEvents[k];
+        const parsed = parsedMarks[k];
+        const env = seasonEnv(ev, monthIdx, meet, meetHasOutdoor);
         results.push({
-          date, meet, season: seasonLabel(date, env, season.startYear),
+          date, meet, season: seasonLabel(date, env, fallbackYear),
           event: ev, eventRaw: events[k],
           mark: parsed.display, wind: parsed.wind,
           value: parsed.valid ? parsed.value : null,
@@ -268,23 +362,30 @@ function buildResults(rawRows) {
 }
 
 function statusOf(eventsRaw, resultsRaw, date) {
-  if (/cancel/i.test(eventsRaw)) return 'Cancelled';
-  if (/sick|dns|registration/i.test(eventsRaw)) return 'Did not start';
-  if (!resultsRaw && date && date > new Date()) return 'Upcoming';
-  if (!resultsRaw) return 'No results';
+  const combined = `${eventsRaw || ''} ${resultsRaw || ''}`;
+  if (/cancel/i.test(combined)) return 'Cancelled';
+  if (/sick|\bdns\b|scratch|\bscr\b|registration/i.test(combined)) return 'Did not start';
+  if (/\bdnf\b/i.test(combined)) return 'Did not finish';
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  if ((!resultsRaw || /^tbd$/i.test(resultsRaw)) && date && date >= today) return 'Upcoming';
+  if (!resultsRaw || WHOLE_NON_RESULT.test(resultsRaw)) return 'No results';
   return '';
 }
 
 /* ------------------------------ PR detection ------------------------------ */
+function isBetterMark(r, cur) {
+  if (!cur) return true;
+  if (r.value === cur.value) return !!cur.windAided && !r.windAided;
+  return r.field ? r.value > cur.value : r.value < cur.value;
+}
+
 function computePRs(results) {
   const best = {};
   for (const r of results) {
     if (r.value == null || !r.event) continue;
     if (r.handTimed) continue; // hand times aren't comparable to FAT — exclude from PRs
-    const cur = best[r.event];
-    const better = !cur ||
-      (r.field ? r.value > cur.value : r.value < cur.value);
-    if (better) best[r.event] = r;
+    if (isBetterMark(r, best[r.event])) best[r.event] = r;
   }
   // mark PR rows
   for (const r of results) r.isPR = false;
@@ -298,9 +399,7 @@ function computeSeasonBests(results) {
   for (const r of results) {
     if (r.value == null || !r.event || r.handTimed) continue;
     const key = `${r.event}|${r.season}`;
-    const cur = best[key];
-    const better = !cur || (r.field ? r.value > cur.value : r.value < cur.value);
-    if (better) best[key] = r;
+    if (isBetterMark(r, best[key])) best[key] = r;
   }
   for (const r of results) r.isSB = false;
   Object.values(best).forEach((r) => { r.isSB = true; });
@@ -354,14 +453,24 @@ function buildCleanResults(csvText) {
   return out;
 }
 
+function localIsoDate(d) {
+  if (!d) return 'nd';
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
 function dedupKey(r) {
-  const d = r.date ? r.date.toISOString().slice(0, 10) : 'nd';
+  const d = localIsoDate(r.date);
   const v = r.value != null ? Math.round(r.value * 100) : r.mark;
   return `${d}|${r.event}|${v}`;
 }
 
 /* -------------------------------- Fetch ---------------------------------- */
 async function loadAll() {
+  FAILED_TABS.length = 0;
+
   // 1) Static archive CSV — canonical historical record.
   let archive = [];
   try {
@@ -380,7 +489,12 @@ async function loadAll() {
   );
   const rawRows = {};
   settled.forEach((res, idx) => {
-    if (res.status === 'fulfilled') rawRows[SEASONS[idx].gid] = parseCSV(res.value);
+    if (res.status === 'fulfilled') {
+      rawRows[SEASONS[idx].gid] = parseCSV(res.value);
+    } else {
+      FAILED_TABS.push(SEASONS[idx].label);
+      console.warn('Google Sheet tab failed to load:', SEASONS[idx].label, res.reason);
+    }
   });
   const sheet = buildResults(rawRows);
 
@@ -405,14 +519,14 @@ function fmtDate(d) {
 
 function uniqueSorted(arr) { return [...new Set(arr)].filter(Boolean).sort(); }
 
-// Seasons present in the data, ordered by their most recent result (newest first).
+// Seasons present in the data, newest first.
 function seasonsSorted() {
   const latest = {};
   ALL.forEach((r) => {
     const t = r.date ? r.date.getTime() : 0;
     if (!(r.season in latest) || t > latest[r.season]) latest[r.season] = t;
   });
-  return Object.keys(latest).sort((a, b) => latest[b] - latest[a]);
+  return Object.keys(latest).sort((a, b) => ((+b || 0) - (+a || 0)) || (latest[b] - latest[a]));
 }
 
 function populateFilters() {
@@ -442,12 +556,13 @@ function refreshEventFilter() {
   sel.value = events.includes(prev) ? prev : ''; // reset if no longer valid
 }
 
-// Rebuild the chart Event dropdown (with per-season counts) for its selected season.
+// Rebuild the chart Event dropdown (with counts) for its selected season and type.
 function refreshChartEvents() {
   const sel = $('#c-event');
   const prev = sel.value;
   const season = $('#c-season').value;
-  const rows = season ? ALL.filter((r) => r.season === season) : ALL;
+  const env = $('#c-env').value;
+  const rows = ALL.filter((r) => (!season || r.season === season) && (!env || r.env === env));
   const counts = {};
   rows.forEach((r) => { if (r.event && r.value != null) counts[r.event] = (counts[r.event] || 0) + 1; });
   const events = Object.keys(counts).sort((a, b) => {
@@ -475,7 +590,7 @@ function applyFilters(rows) {
     if (f.event && r.event !== f.event) return false;
     if (f.season && r.season !== f.season) return false;
     if (f.env && r.env !== f.env) return false;
-    if (f.q && !(`${r.meet} ${r.event} ${r.mark}`.toLowerCase().includes(f.q))) return false;
+    if (f.q && !(`${r.meet} ${r.event} ${r.eventRaw || ''} ${r.mark} ${r.status || ''}`.toLowerCase().includes(f.q))) return false;
     return true;
   });
 }
@@ -483,12 +598,22 @@ function applyFilters(rows) {
 function sortRows(rows) {
   const dir = sortDir;
   return rows.slice().sort((a, b) => {
+    if (sortKey === 'mark') {
+      if (a.value == null && b.value == null) return 0;
+      if (a.value == null) return 1;
+      if (b.value == null) return -1;
+    }
+    if (sortKey === 'date') {
+      if (!a.date && !b.date) return 0;
+      if (!a.date) return 1;
+      if (!b.date) return -1;
+    }
     let av, bv;
     switch (sortKey) {
-      case 'date': av = a.date ? a.date.getTime() : 0; bv = b.date ? b.date.getTime() : 0; break;
+      case 'date': av = a.date.getTime(); bv = b.date.getTime(); break;
       case 'meet': av = a.meet.toLowerCase(); bv = b.meet.toLowerCase(); break;
       case 'event': av = a.event.toLowerCase(); bv = b.event.toLowerCase(); break;
-      case 'mark': av = a.value == null ? Infinity : a.value; bv = b.value == null ? Infinity : b.value; break;
+      case 'mark': av = a.value; bv = b.value; break;
       case 'season': av = a.season; bv = b.season; break;
       case 'env': av = a.env; bv = b.env; break;
       default: av = 0; bv = 0;
@@ -499,13 +624,19 @@ function sortRows(rows) {
   });
 }
 
+function safeUrl(raw) {
+  const s = (raw || '').trim();
+  return /^https?:\/\//i.test(s) ? escapeHtml(s) : '';
+}
+
 function markCell(r) {
-  if (!r.mark) return `<span class="muted">${r.status || '\u2014'}</span>`;
-  const wind = r.wind ? `<span class="wind">${r.wind}</span>` : '';
+  if (!r.mark) return `<span class="muted">${escapeHtml(r.status || '\u2014')}</span>`;
+  const wind = r.wind ? `<span class="wind">${escapeHtml(r.wind)}</span>` : '';
   const pr = r.isPR ? `<span class="badge-pr">PR</span>` : (r.isSB ? `<span class="badge-sb">SB</span>` : '');
   const w = r.windAided ? `<span class="badge-w" title="Wind-aided (over +2.0 m/s)">w</span>` : '';
-  const inner = `${r.mark}${wind}${w}${pr}`;
-  return r.link ? `<a href="${r.link}" target="_blank" rel="noopener">${inner}</a>` : inner;
+  const inner = `${escapeHtml(r.mark)}${wind}${w}${pr}`;
+  const href = safeUrl(r.link);
+  return href ? `<a href="${href}" target="_blank" rel="noopener">${inner}</a>` : inner;
 }
 
 function renderTable() {
@@ -523,26 +654,27 @@ function renderTable() {
   const body = rows.map((r) => `
     <tr>
       <td>${fmtDate(r.date)}</td>
-      <td>${r.season}</td>
+      <td>${escapeHtml(r.season)}</td>
       <td>${escapeHtml(r.meet)}</td>
-      <td>${r.event || `<span class="muted">${escapeHtml(r.eventRaw || '')}</span>`}</td>
+      <td>${r.event ? escapeHtml(r.event) : `<span class="muted">${escapeHtml(r.eventRaw || '')}</span>`}</td>
       <td class="mark">${markCell(r)}</td>
-      <td>${r.env ? `<span class="tag-${r.env.toLowerCase()}">${r.env}</span>` : ''}</td>
+      <td>${r.env ? `<span class="tag-${escapeHtml(r.env.toLowerCase())}">${escapeHtml(r.env)}</span>` : ''}</td>
     </tr>`).join('');
   $('#results-area').innerHTML = `
     <div class="table-wrap"><table>
       <thead>${head}</thead>
       <tbody>${body || `<tr><td colspan="6" class="muted">No results match your filters.</td></tr>`}</tbody>
     </table></div>`;
-  $('#result-count').textContent = `${rows.filter((r) => r.mark).length} marks shown`;
+  const markCount = rows.filter((r) => r.value != null).length;
+  $('#result-count').textContent = `${markCount} ${markCount === 1 ? 'mark' : 'marks'} shown`;
   bindSortHandlers();
 }
 
 function renderSeasons() {
   const filtered = applyFilters(ALL);
   let html = '';
-  for (const seasonLabel of seasonsSorted()) {
-    const rows = filtered.filter((r) => r.season === seasonLabel);
+  for (const seasonName of seasonsSorted()) {
+    const rows = filtered.filter((r) => r.season === seasonName);
     if (!rows.length) continue;
     // group by meet
     const meets = new Map();
@@ -557,21 +689,31 @@ function renderSeasons() {
       const marks = m.rows
         .filter((r) => r.event)
         .map((r) => {
-          const wind = r.wind ? ` <span class="wind">${r.wind}</span>` : '';
+          const wind = r.wind ? ` <span class="wind">${escapeHtml(r.wind)}</span>` : '';
           const pr = r.isPR ? ' <span class="badge-pr">PR</span>' : (r.isSB ? ' <span class="badge-sb">SB</span>' : '');
           const w = r.windAided ? ' <span class="badge-w" title="Wind-aided (over +2.0 m/s)">w</span>' : '';
-          const body = `${r.event} <strong>${r.mark || '\u2014'}</strong>${wind}${w}${pr}`;
-          return r.link ? `<a href="${r.link}" target="_blank" rel="noopener">${body}</a>` : body;
+          const body = `${escapeHtml(r.event)} <strong>${escapeHtml(r.mark || '\u2014')}</strong>${wind}${w}${pr}`;
+          const href = safeUrl(r.link);
+          return href ? `<a href="${href}" target="_blank" rel="noopener">${body}</a>` : body;
         }).join(' &nbsp;·&nbsp; ');
-      const status = (!m.rows.some((r) => r.event)) ? `<span class="muted">${m.rows[0].status || ''}</span>` : marks;
+      let statusCell = marks;
+      if (!m.rows.some((r) => r.event)) {
+        const r0 = m.rows[0];
+        const planned = r0.eventRaw && !NON_RESULT.test(r0.eventRaw)
+          ? splitEvents(r0.eventRaw).map(normalizeEvent).join(', ')
+          : '';
+        const text = [planned, r0.status].filter(Boolean).join(' · ');
+        statusCell = `<span class="muted">${escapeHtml(text)}</span>`;
+      }
       return `<tr class="meet-row">
         <td>${fmtDate(m.date)}</td>
         <td>${escapeHtml(m.meet)}</td>
-        <td>${status}</td>
+        <td>${statusCell}</td>
       </tr>`;
     }).join('');
+    const meetLabel = sortedMeets.length === 1 ? 'meet' : 'meets';
     html += `<div class="season-block">
-      <div class="season-title"><h3>${seasonLabel}</h3><span class="count">${sortedMeets.length} meets</span></div>
+      <div class="season-title"><h3>${escapeHtml(seasonName)}</h3><span class="count">${sortedMeets.length} ${meetLabel}</span></div>
       <div class="table-wrap"><table><tbody>${meetRows}</tbody></table></div>
     </div>`;
   }
@@ -592,6 +734,27 @@ function niceTicks(min, max, count) {
   return ticks;
 }
 
+function formatYTick(t, isField) {
+  if (isField) {
+    const ft = Math.floor(t / 12);
+    const inch = +(t - ft * 12).toFixed(1);
+    return inch >= 12 ? `${ft + 1}'0"` : `${ft}'${inch}"`;
+  }
+  if (t >= 60) {
+    const m = Math.floor(t / 60);
+    const s = t - m * 60;
+    return `${m}:${s < 10 ? '0' : ''}${s.toFixed(2)}`;
+  }
+  return t.toFixed(2);
+}
+
+function clearChart(svg) {
+  svg.innerHTML = '';
+  svg.style.width = '0';
+  svg.style.height = '0';
+  svg.removeAttribute('viewBox');
+}
+
 function renderChart() {
   const svg = $('#chart');
   const note = $('#chart-note');
@@ -601,7 +764,13 @@ function renderChart() {
   const event = $('#c-event').value;
   const env = $('#c-env').value;
   const season = $('#c-season').value;
-  if (!event) { svg.innerHTML = ''; note.textContent = 'No event selected.'; return; }
+  if (!event) {
+    clearChart(svg);
+    note.textContent = season
+      ? `No results${env ? ' (' + env + ')' : ''} in ${season} yet.`
+      : 'No results match these filters.';
+    return;
+  }
 
   const pts = ALL.filter((r) =>
     r.event === event && r.value != null && r.date &&
@@ -609,7 +778,7 @@ function renderChart() {
   pts.sort((a, b) => a.date - b.date);
 
   if (pts.length === 0) {
-    svg.innerHTML = '';
+    clearChart(svg);
     note.textContent = `No results for ${event}${env ? ' (' + env + ')' : ''}${season ? ' in ' + season : ''}.`;
     return;
   }
@@ -617,7 +786,7 @@ function renderChart() {
   const isField = pts[0].field;
   const N = pts.length;
   const H = 340;
-  const pad = { l: 58, r: 24, t: 18, b: 50 };
+  const pad = { l: 62, r: 24, t: 18, b: 50 };
   const gap = 56;                                   // horizontal px per performance
   const plotW = Math.max((N - 1) * gap, 340);
   const W = pad.l + pad.r + plotW;
@@ -638,7 +807,7 @@ function renderChart() {
   for (const t of yTicks) {
     const y = yOf(t);
     grid += `<line class="chart-grid" x1="${pad.l}" y1="${y.toFixed(1)}" x2="${W - pad.r}" y2="${y.toFixed(1)}"/>`;
-    const lbl = isField ? t.toFixed(1) : t.toFixed(2);
+    const lbl = escapeHtml(formatYTick(t, isField));
     grid += `<text class="chart-label" x="${pad.l - 8}" y="${(y + 3).toFixed(1)}" text-anchor="end">${lbl}</text>`;
   }
 
@@ -695,12 +864,20 @@ function renderChart() {
     const p = pts[+c.dataset.i];
     const show = (e) => {
       const rect = wrap.getBoundingClientRect();
-      tip.style.left = (e.clientX - rect.left + wrap.scrollLeft) + 'px';
-      tip.style.top = (e.clientY - rect.top) + 'px';
-      tip.innerHTML = `<strong>${p.mark}${p.wind ? ' ' + p.wind : ''}</strong>` +
+      tip.innerHTML = `<strong>${escapeHtml(p.mark)}${p.wind ? ' ' + escapeHtml(p.wind) : ''}</strong>` +
         `${p.windAided ? ' <span style="color:#e67e22">wind-aided</span>' : ''}` +
-        `${p.handTimed ? ' (hand)' : ''}<br>${escapeHtml(p.meet)}<br>${fmtDate(p.date)} · ${p.env}`;
+        `${p.handTimed ? ' (hand)' : ''}<br>${escapeHtml(p.meet)}<br>${fmtDate(p.date)} · ${escapeHtml(p.env)}`;
       tip.classList.remove('hidden');
+      const halfW = tip.offsetWidth / 2;
+      const rawX = e.clientX - rect.left + wrap.scrollLeft;
+      const minX = wrap.scrollLeft + halfW + 4;
+      const maxX = wrap.scrollLeft + wrap.clientWidth - halfW - 4;
+      const clampedX = minX <= maxX ? Math.min(Math.max(rawX, minX), maxX) : rawX;
+      const rawY = e.clientY - rect.top;
+      const flipBelow = rawY < tip.offsetHeight + 18;
+      tip.style.left = clampedX + 'px';
+      tip.style.top = rawY + 'px';
+      tip.style.transform = flipBelow ? 'translate(-50%, 16px)' : 'translate(-50%, -120%)';
     };
     c.addEventListener('mouseenter', show);
     c.addEventListener('mousemove', show);
@@ -724,13 +901,13 @@ function renderPRs() {
       const legal = ALL.filter((x) => x.event === k && x.value != null && !x.handTimed && !x.windAided)
         .sort((a, b) => r.field ? b.value - a.value : a.value - b.value)[0];
       if (legal) {
-        legalLine = `<div class="pr-legal">Best legal: <strong>${legal.mark}</strong>` +
-          `${legal.wind ? ` <span class="wind">${legal.wind}</span>` : ''} · ${fmtDate(legal.date)}</div>`;
+        legalLine = `<div class="pr-legal">Best legal: <strong>${escapeHtml(legal.mark)}</strong>` +
+          `${legal.wind ? ` <span class="wind">${escapeHtml(legal.wind)}</span>` : ''} · ${fmtDate(legal.date)}</div>`;
       }
     }
     return `<div class="pr-row">
-        <span class="pr-ev">${k}</span>
-        <span class="pr-mk">${r.mark}${r.wind ? ` <span class="wind">${r.wind}</span>` : ''}${w}</span>
+        <span class="pr-ev">${escapeHtml(k)}</span>
+        <span class="pr-mk">${escapeHtml(r.mark)}${r.wind ? ` <span class="wind">${escapeHtml(r.wind)}</span>` : ''}${w}</span>
       </div>
       <div class="pr-meta">${escapeHtml(r.meet)} · ${fmtDate(r.date)}</div>
       ${legalLine}`;
@@ -763,8 +940,10 @@ function bindControls() {
   ['#f-event', '#f-env'].forEach((s) => $(s).addEventListener('change', render));
   $('#f-season').addEventListener('change', () => { refreshEventFilter(); render(); });
   $('#f-search').addEventListener('input', render);
-  ['#c-event', '#c-env'].forEach((s) => $(s).addEventListener('change', renderChart));
-  $('#c-season').addEventListener('change', () => { refreshChartEvents(); renderChart(); });
+  $('#c-event').addEventListener('change', renderChart);
+  ['#c-season', '#c-env'].forEach((s) =>
+    $(s).addEventListener('change', () => { refreshChartEvents(); renderChart(); })
+  );
   document.querySelectorAll('.toggle-group button').forEach((btn) => {
     btn.addEventListener('click', () => {
       view = btn.dataset.view;
@@ -775,14 +954,19 @@ function bindControls() {
 }
 
 function renderStats() {
-  const marks = ALL.filter((r) => r.mark).length;
-  const meets = new Set(ALL.map((r) => `${r.date ? r.date.getTime() : 0}|${r.meet}`)).size;
+  const completed = ALL.filter((r) => r.event && r.mark);
+  const marks = ALL.filter((r) => r.value != null).length;
+  const meets = new Set(completed.map((r) => `${r.date ? r.date.getTime() : 0}|${r.meet}`)).size;
+  const seasons = new Set(completed.map((r) => r.season)).size;
   const prs = Object.keys(PRS).length;
+  const warn = FAILED_TABS.length
+    ? `<p class="note" style="width:100%;margin-top:4px;">Couldn't load live sheet tab${FAILED_TABS.length === 1 ? '' : 's'}: ${escapeHtml(FAILED_TABS.join(', '))}.</p>`
+    : '';
   $('#stats').innerHTML = `
     <div class="stat"><div class="num">${meets}</div><div class="lbl">Meets</div></div>
     <div class="stat"><div class="num">${marks}</div><div class="lbl">Marks recorded</div></div>
     <div class="stat"><div class="num">${prs}</div><div class="lbl">Personal bests</div></div>
-    <div class="stat"><div class="num">${seasonsSorted().length}</div><div class="lbl">Seasons</div></div>`;
+    <div class="stat"><div class="num">${seasons}</div><div class="lbl">Seasons</div></div>${warn}`;
 }
 
 /* -------------------------------- Init ----------------------------------- */
@@ -815,8 +999,9 @@ if (typeof document !== 'undefined') {
 // Export pure functions for Node-based testing (ignored in the browser).
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
-    parseCSV, normalizeEvent, parseMark, parseDate, splitResults,
-    buildResults, computePRs, computeSeasonBests, seasonEnv, SEASONS, csvUrl, PARSE_WARNINGS,
-    buildCleanResults, dedupKey,
+    parseCSV, splitEvents, normalizeEvent, parseMark, parseDate, splitResults,
+    buildResults, statusOf, computePRs, computeSeasonBests, seasonEnv, formatYTick,
+    SEASONS, ARCHIVE_THROUGH_YEAR, csvUrl, PARSE_WARNINGS, FAILED_TABS,
+    buildCleanResults, localIsoDate, dedupKey,
   };
 }

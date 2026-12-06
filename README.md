@@ -17,8 +17,8 @@ Two data sources are merged in the browser on load:
 2. **Live Google Sheet tabs** — the quick "messy" meet-centric format, for new / ongoing
    seasons. Fetched live via the public `gviz` CSV endpoint.
 
-They're merged with **date-based dedup**: the archive is canonical, and a sheet row is
-only added if its date isn't already in the archive (i.e. genuinely new or upcoming meets).
+They're merged with a **year cutoff** (`ARCHIVE_THROUGH_YEAR = 2022` in `app.js`): the
+archive is used through 2022, and the live Google Sheet is authoritative from 2023 onward.
 
 Features:
 - Sortable/filterable master table + by-season grouped view, filter by event/season/type.
@@ -33,7 +33,6 @@ Features:
 | File | Purpose |
 |------|---------|
 | `index.html` | Results homepage (stats, PRs sidebar, chart, filters, table) |
-| `about.html` | Bio / education / skills |
 | `app.js` | Fetch (archive + sheet), parse, merge, PR/SB/wind logic, render |
 | `theme.js` | Dark-mode toggle |
 | `styles.css` | Styling (responsive, light/dark) |
