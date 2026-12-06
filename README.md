@@ -15,7 +15,7 @@ Two data sources are merged in the browser on load:
    performance, parsed from an Athletic.net export. Past results don't change, so they
    ship as a committed file.
 2. **Live Google Sheet tabs** — the quick "messy" meet-centric format, for new / ongoing
-   seasons. Fetched live via the public `gviz` CSV endpoint.
+   seasons. Fetched live via the public `/export?format=csv` endpoint.
 
 They're merged with a **year cutoff** (`ARCHIVE_THROUGH_YEAR = 2022` in `app.js`): the
 archive is used through 2022, and the live Google Sheet is authoritative from 2023 onward.

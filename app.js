@@ -19,8 +19,10 @@ const SEASONS = [
   { gid: '0',          label: '2022\u201323', startYear: 2022 },
 ];
 
+// Use the /export CSV endpoint (not gviz/tq), because gviz infers a single type
+// per column and silently blanks out text cells (like "100,SP") in numeric columns.
 const csvUrl = (gid) =>
-  `https://docs.google.com/spreadsheets/d/${SHEET_KEY}/gviz/tq?tqx=out:csv&gid=${gid}`;
+  `https://docs.google.com/spreadsheets/d/${SHEET_KEY}/export?format=csv&gid=${gid}`;
 
 // Rows whose parsed mark count didn't match their event count (data to clean up).
 const PARSE_WARNINGS = [];
@@ -1038,7 +1040,7 @@ function selectChartEvent(ev) {
 
 function renderPRs() {
   const order = ['60m', '100m', '200m', '400m', '60m Hurdles', '100m Hurdles', '110m Hurdles',
-    'Long Jump', 'Triple Jump', 'High Jump'];
+    'Long Jump', 'Triple Jump', 'High Jump', 'Shot Put'];
   const keys = Object.keys(PRS).sort((a, b) => {
     const ia = order.indexOf(a), ib = order.indexOf(b);
     return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
