@@ -694,8 +694,9 @@ function renderSeasons() {
           const w = r.windAided ? ' <span class="badge-w" title="Wind-aided (over +2.0 m/s)">w</span>' : '';
           const body = `${escapeHtml(r.event)} <strong>${escapeHtml(r.mark || '\u2014')}</strong>${wind}${w}${pr}`;
           const href = safeUrl(r.link);
-          return href ? `<a href="${href}" target="_blank" rel="noopener">${body}</a>` : body;
-        }).join(' &nbsp;·&nbsp; ');
+          const content = href ? `<a href="${href}" target="_blank" rel="noopener">${body}</a>` : body;
+          return `<span class="mark-chip">${content}</span>`;
+        }).join('');
       let statusCell = marks;
       if (!m.rows.some((r) => r.event)) {
         const r0 = m.rows[0];
@@ -706,15 +707,15 @@ function renderSeasons() {
         statusCell = `<span class="muted">${escapeHtml(text)}</span>`;
       }
       return `<tr class="meet-row">
-        <td>${fmtDate(m.date)}</td>
-        <td>${escapeHtml(m.meet)}</td>
-        <td>${statusCell}</td>
+        <td class="meet-date">${fmtDate(m.date)}</td>
+        <td class="meet-name">${escapeHtml(m.meet)}</td>
+        <td class="meet-marks">${statusCell}</td>
       </tr>`;
     }).join('');
     const meetLabel = sortedMeets.length === 1 ? 'meet' : 'meets';
     html += `<div class="season-block">
       <div class="season-title"><h3>${escapeHtml(seasonName)}</h3><span class="count">${sortedMeets.length} ${meetLabel}</span></div>
-      <div class="table-wrap"><table><tbody>${meetRows}</tbody></table></div>
+      <div class="table-wrap"><table class="season-table"><tbody>${meetRows}</tbody></table></div>
     </div>`;
   }
   $('#results-area').innerHTML = html || `<p class="muted">No meets match your filters.</p>`;
@@ -748,24 +749,37 @@ function formatYTick(t, isField) {
   return t.toFixed(2);
 }
 
-function clearChart(svg) {
-  svg.innerHTML = '';
-  svg.style.width = '0';
-  svg.style.height = '0';
-  svg.removeAttribute('viewBox');
+let lastChartNarrow = null;
+
+function clearChart(svg, ySvg) {
+  [svg, ySvg].forEach((el) => {
+    if (!el) return;
+    el.innerHTML = '';
+    el.style.width = '0';
+    el.style.height = '0';
+    el.removeAttribute('viewBox');
+  });
+}
+
+function hideChartTooltip() {
+  const tip = $('#chart-tooltip');
+  if (tip) tip.classList.add('hidden');
+  document.querySelectorAll('.chart-pt.active').forEach((el) => el.classList.remove('active'));
 }
 
 function renderChart() {
   const svg = $('#chart');
+  const ySvg = $('#chart-yaxis');
   const note = $('#chart-note');
   const tip = $('#chart-tooltip');
-  tip.classList.add('hidden');
+  const wrap = $('#chart-wrap');
+  hideChartTooltip();
 
   const event = $('#c-event').value;
   const env = $('#c-env').value;
   const season = $('#c-season').value;
   if (!event) {
-    clearChart(svg);
+    clearChart(svg, ySvg);
     note.textContent = season
       ? `No results${env ? ' (' + env + ')' : ''} in ${season} yet.`
       : 'No results match these filters.';
@@ -778,17 +792,21 @@ function renderChart() {
   pts.sort((a, b) => a.date - b.date);
 
   if (pts.length === 0) {
-    clearChart(svg);
+    clearChart(svg, ySvg);
     note.textContent = `No results for ${event}${env ? ' (' + env + ')' : ''}${season ? ' in ' + season : ''}.`;
     return;
   }
 
   const isField = pts[0].field;
+  const isNarrow = typeof window !== 'undefined' && window.innerWidth <= 640;
+  lastChartNarrow = isNarrow;
   const N = pts.length;
-  const H = 340;
-  const pad = { l: 62, r: 24, t: 18, b: 50 };
-  const gap = 56;                                   // horizontal px per performance
-  const plotW = Math.max((N - 1) * gap, 340);
+  const H = isNarrow ? 260 : 340;
+  const yAxisW = isNarrow ? 50 : 60;
+  const pad = { l: 24, r: 24, t: 18, b: 40 };
+  const gap = isNarrow ? 50 : 56;                   // horizontal px per performance
+  const minPlotW = Math.max((wrap.clientWidth || 300) - pad.l - pad.r, 220);
+  const plotW = Math.max((N - 1) * gap, minPlotW);
   const W = pad.l + pad.r + plotW;
   const plotH = H - pad.t - pad.b;
   pts.forEach((p, i) => { p._i = i; });
@@ -802,13 +820,14 @@ function renderChart() {
   const xOf = (i) => pad.l + (N === 1 ? plotW / 2 : (i / (N - 1)) * plotW);
   const yOf = (v) => pad.t + (1 - (v - yMin) / (yMax - yMin)) * plotH;
 
-  const yTicks = niceTicks(yMin, yMax, 5);
+  const yTicks = niceTicks(yMin, yMax, isNarrow ? 4 : 5);
+  let yLabels = '';
   let grid = '';
   for (const t of yTicks) {
     const y = yOf(t);
-    grid += `<line class="chart-grid" x1="${pad.l}" y1="${y.toFixed(1)}" x2="${W - pad.r}" y2="${y.toFixed(1)}"/>`;
+    grid += `<line class="chart-grid" x1="0" y1="${y.toFixed(1)}" x2="${W - pad.r}" y2="${y.toFixed(1)}"/>`;
     const lbl = escapeHtml(formatYTick(t, isField));
-    grid += `<text class="chart-label" x="${pad.l - 8}" y="${(y + 3).toFixed(1)}" text-anchor="end">${lbl}</text>`;
+    yLabels += `<text class="chart-label" x="${yAxisW - 8}" y="${(y + 3).toFixed(1)}" text-anchor="end">${lbl}</text>`;
   }
 
   // one date label per point
@@ -831,23 +850,39 @@ function renderChart() {
   }
   const best = PRS[event];
   let circles = '';
+  let hits = '';
   pts.forEach((p, i) => {
     const cls = ['chart-pt', p.env === 'Outdoor' ? 'outdoor' : 'indoor'];
     if (p.handTimed) cls.push('hand');
     if (p === best) cls.push('pr');
     else if (p.isSB) cls.push('sb');
-    circles += `<circle class="${cls.join(' ')}" cx="${xOf(p._i).toFixed(1)}" cy="${yOf(p.value).toFixed(1)}" r="4.5" data-i="${i}"/>`;
+    const cx = xOf(p._i).toFixed(1);
+    const cy = yOf(p.value).toFixed(1);
+    circles += `<circle class="${cls.join(' ')}" cx="${cx}" cy="${cy}" r="4.5" data-i="${i}"/>`;
+    hits += `<circle class="chart-hit" cx="${cx}" cy="${cy}" r="14" data-i="${i}"/>`;
   });
+
+  // Pinned Y-axis stays visible while scrolling horizontally through performances.
+  if (ySvg) {
+    ySvg.setAttribute('viewBox', `0 0 ${yAxisW} ${H}`);
+    ySvg.style.width = yAxisW + 'px';
+    ySvg.style.height = H + 'px';
+    ySvg.innerHTML =
+      `<line class="chart-axis" x1="${yAxisW - 0.5}" y1="${pad.t}" x2="${yAxisW - 0.5}" y2="${H - pad.b}"/>` +
+      yLabels;
+  }
 
   svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
   svg.style.width = W + 'px';
   svg.style.height = H + 'px';
   svg.style.maxWidth = 'none';
   svg.innerHTML =
-    `<line class="chart-axis" x1="${pad.l}" y1="${pad.t}" x2="${pad.l}" y2="${H - pad.b}"/>` +
-    `<line class="chart-axis" x1="${pad.l}" y1="${H - pad.b}" x2="${W - pad.r}" y2="${H - pad.b}"/>` +
+    `<line class="chart-axis" x1="0" y1="${H - pad.b}" x2="${W - pad.r}" y2="${H - pad.b}"/>` +
     grid + xLabels +
-    lines + circles;
+    lines + circles + hits;
+
+  // Start scrolled to the most recent performances.
+  wrap.scrollLeft = wrap.scrollWidth;
 
   note.innerHTML =
     `<span class="chart-legend">` +
@@ -859,30 +894,50 @@ function renderChart() {
     `<span>${isField ? 'Higher = farther' : 'Lower = faster'}</span>` +
     `</span>`;
 
-  const wrap = $('#chart-wrap');
-  svg.querySelectorAll('.chart-pt').forEach((c) => {
-    const p = pts[+c.dataset.i];
-    const show = (e) => {
-      const rect = wrap.getBoundingClientRect();
-      tip.innerHTML = `<strong>${escapeHtml(p.mark)}${p.wind ? ' ' + escapeHtml(p.wind) : ''}</strong>` +
-        `${p.windAided ? ' <span style="color:#e67e22">wind-aided</span>' : ''}` +
-        `${p.handTimed ? ' (hand)' : ''}<br>${escapeHtml(p.meet)}<br>${fmtDate(p.date)} · ${escapeHtml(p.env)}`;
-      tip.classList.remove('hidden');
-      const halfW = tip.offsetWidth / 2;
-      const rawX = e.clientX - rect.left + wrap.scrollLeft;
-      const minX = wrap.scrollLeft + halfW + 4;
-      const maxX = wrap.scrollLeft + wrap.clientWidth - halfW - 4;
-      const clampedX = minX <= maxX ? Math.min(Math.max(rawX, minX), maxX) : rawX;
-      const rawY = e.clientY - rect.top;
-      const flipBelow = rawY < tip.offsetHeight + 18;
-      tip.style.left = clampedX + 'px';
-      tip.style.top = rawY + 'px';
-      tip.style.transform = flipBelow ? 'translate(-50%, 16px)' : 'translate(-50%, -120%)';
-    };
-    c.addEventListener('mouseenter', show);
-    c.addEventListener('mousemove', show);
-    c.addEventListener('mouseleave', () => tip.classList.add('hidden'));
+  let pinnedIdx = null;
+  const ptEls = svg.querySelectorAll('.chart-pt');
+  const showAt = (idx) => {
+    const p = pts[idx];
+    const cx = xOf(p._i);
+    const cy = yOf(p.value);
+    ptEls.forEach((el, j) => el.classList.toggle('active', j === idx));
+    tip.innerHTML = `<strong>${escapeHtml(p.mark)}${p.wind ? ' ' + escapeHtml(p.wind) : ''}</strong>` +
+      `${p.windAided ? ' <span style="color:#e67e22">wind-aided</span>' : ''}` +
+      `${p.handTimed ? ' (hand)' : ''}<br>${escapeHtml(p.meet)}<br>${fmtDate(p.date)} · ${escapeHtml(p.env)}`;
+    tip.classList.remove('hidden');
+    const halfW = tip.offsetWidth / 2;
+    const minX = wrap.scrollLeft + halfW + 4;
+    const maxX = wrap.scrollLeft + wrap.clientWidth - halfW - 4;
+    const clampedX = minX <= maxX ? Math.min(Math.max(cx, minX), maxX) : cx;
+    const flipBelow = cy < tip.offsetHeight + 18;
+    tip.style.left = clampedX + 'px';
+    tip.style.top = cy + 'px';
+    tip.style.transform = flipBelow ? 'translate(-50%, 14px)' : 'translate(-50%, -120%)';
+  };
+
+  svg.querySelectorAll('.chart-hit').forEach((hit) => {
+    const idx = +hit.dataset.i;
+    hit.addEventListener('mouseenter', () => { pinnedIdx = null; showAt(idx); });
+    hit.addEventListener('mouseleave', () => { if (pinnedIdx === null) hideChartTooltip(); });
+    hit.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (pinnedIdx === idx) { pinnedIdx = null; hideChartTooltip(); }
+      else { pinnedIdx = idx; showAt(idx); }
+    });
   });
+}
+
+const PR_MOBILE_PREVIEW = 4;
+
+function updatePRToggle(total) {
+  const btn = $('#pr-toggle');
+  const card = $('#pr-card');
+  if (!btn || !card) return;
+  if (total <= PR_MOBILE_PREVIEW) { btn.classList.add('hidden'); return; }
+  const expanded = card.classList.contains('expanded');
+  btn.classList.remove('hidden');
+  btn.setAttribute('aria-expanded', String(expanded));
+  btn.textContent = expanded ? 'Show less \u25B4' : `All ${total} \u25BE`;
 }
 
 function renderPRs() {
@@ -905,14 +960,17 @@ function renderPRs() {
           `${legal.wind ? ` <span class="wind">${escapeHtml(legal.wind)}</span>` : ''} · ${fmtDate(legal.date)}</div>`;
       }
     }
-    return `<div class="pr-row">
-        <span class="pr-ev">${escapeHtml(k)}</span>
-        <span class="pr-mk">${escapeHtml(r.mark)}${r.wind ? ` <span class="wind">${escapeHtml(r.wind)}</span>` : ''}${w}</span>
-      </div>
-      <div class="pr-meta">${escapeHtml(r.meet)} · ${fmtDate(r.date)}</div>
-      ${legalLine}`;
+    return `<div class="pr-entry">
+        <div class="pr-row">
+          <span class="pr-ev">${escapeHtml(k)}</span>
+          <span class="pr-mk">${escapeHtml(r.mark)}${r.wind ? ` <span class="wind">${escapeHtml(r.wind)}</span>` : ''}${w}</span>
+        </div>
+        <div class="pr-meta">${escapeHtml(r.meet)} · ${fmtDate(r.date)}</div>
+        ${legalLine}
+      </div>`;
   }).join('');
   $('#pr-list').innerHTML = html || '<p class="muted">No PRs yet.</p>';
+  updatePRToggle(keys.length);
 }
 
 function render() {
@@ -951,6 +1009,20 @@ function bindControls() {
       render();
     });
   });
+  const prToggle = $('#pr-toggle');
+  if (prToggle) {
+    prToggle.addEventListener('click', () => {
+      $('#pr-card').classList.toggle('expanded');
+      updatePRToggle(Object.keys(PRS).length);
+    });
+  }
+  const wrap = $('#chart-wrap');
+  if (wrap) wrap.addEventListener('scroll', hideChartTooltip, { passive: true });
+  document.addEventListener('click', hideChartTooltip);
+  window.addEventListener('resize', () => {
+    const narrow = window.innerWidth <= 640;
+    if (lastChartNarrow !== null && narrow !== lastChartNarrow) renderChart();
+  });
 }
 
 function renderStats() {
@@ -960,7 +1032,7 @@ function renderStats() {
   const seasons = new Set(completed.map((r) => r.season)).size;
   const prs = Object.keys(PRS).length;
   const warn = FAILED_TABS.length
-    ? `<p class="note" style="width:100%;margin-top:4px;">Couldn't load live sheet tab${FAILED_TABS.length === 1 ? '' : 's'}: ${escapeHtml(FAILED_TABS.join(', '))}.</p>`
+    ? `<p class="note">Couldn't load live sheet tab${FAILED_TABS.length === 1 ? '' : 's'}: ${escapeHtml(FAILED_TABS.join(', '))}.</p>`
     : '';
   $('#stats').innerHTML = `
     <div class="stat"><div class="num">${meets}</div><div class="lbl">Meets</div></div>

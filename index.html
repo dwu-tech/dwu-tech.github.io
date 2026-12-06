@@ -6,7 +6,7 @@
     <title>Darren Wu · Track &amp; Field Results</title>
     <meta name="description" content="Complete track and field meet results for Darren Wu — including meets not listed on Athletic.net." />
     <link href="https://fonts.googleapis.com/css2?family=Comfortaa:wght@400;700&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="styles.css?v=3" />
+    <link rel="stylesheet" href="styles.css?v=4" />
     <script src="theme.js?v=2"></script>
 </head>
 <body>
@@ -54,15 +54,15 @@
             <div class="main">
                 <section class="card">
                     <h2>Progression</h2>
-                    <div class="controls">
-                        <div class="control">
+                    <div class="controls controls-chart">
+                        <div class="control control-wide">
                             <label for="c-event">Event</label>
                             <select id="c-event"></select>
                         </div>
                         <div class="control">
                             <label for="c-env">Type</label>
                             <select id="c-env">
-                                <option value="">Indoor + Outdoor</option>
+                                <option value="">All types</option>
                                 <option value="Indoor">Indoor</option>
                                 <option value="Outdoor">Outdoor</option>
                             </select>
@@ -72,9 +72,12 @@
                             <select id="c-season"><option value="">All seasons</option></select>
                         </div>
                     </div>
-                    <div class="chart-wrap" id="chart-wrap">
-                        <div class="chart-tooltip hidden" id="chart-tooltip"></div>
-                        <svg id="chart" viewBox="0 0 800 340" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Performance progression chart"></svg>
+                    <div class="chart-frame" id="chart-frame">
+                        <svg id="chart-yaxis" aria-hidden="true"></svg>
+                        <div class="chart-wrap" id="chart-wrap">
+                            <div class="chart-tooltip hidden" id="chart-tooltip"></div>
+                            <svg id="chart" role="img" aria-label="Performance progression chart"></svg>
+                        </div>
                     </div>
                     <p class="note" id="chart-note"></p>
                 </section>
@@ -92,20 +95,20 @@
                         <div class="control">
                             <label for="f-env">Type</label>
                             <select id="f-env">
-                                <option value="">Indoor + Outdoor</option>
+                                <option value="">All types</option>
                                 <option value="Indoor">Indoor</option>
                                 <option value="Outdoor">Outdoor</option>
                             </select>
                         </div>
-                        <div class="control">
+                        <div class="control control-search">
                             <label for="f-search">Search</label>
                             <input type="search" id="f-search" placeholder="Meet, event, mark…" />
                         </div>
-                        <div class="control">
+                        <div class="control control-view">
                             <label>View</label>
                             <div class="toggle-group">
-                                <button data-view="table">Table</button>
-                                <button data-view="seasons" class="active">By season</button>
+                                <button type="button" data-view="table">Table</button>
+                                <button type="button" data-view="seasons" class="active">By season</button>
                             </div>
                         </div>
                     </div>
@@ -115,8 +118,11 @@
             </div>
 
             <aside class="sidebar">
-                <section class="card pr-card">
-                    <h2>Personal Bests</h2>
+                <section class="card pr-card" id="pr-card">
+                    <div class="pr-header">
+                        <h2>Personal Bests</h2>
+                        <button type="button" class="pr-toggle hidden" id="pr-toggle" aria-expanded="false"></button>
+                    </div>
                     <div class="pr-list" id="pr-list"></div>
                     <p class="note">Hand-timed marks (<code>h</code>) are excluded from PRs.</p>
                 </section>
@@ -130,6 +136,6 @@
     </footer>
 
     <script>document.getElementById('year').textContent = new Date().getFullYear();</script>
-    <script src="app.js?v=5"></script>
+    <script src="app.js?v=6"></script>
 </body>
 </html>
