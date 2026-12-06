@@ -670,8 +670,48 @@ function renderTable() {
   bindSortHandlers();
 }
 
+const UPCOMING_PREVIEW = 3;
+const expandedUpcomingSeasons = new Set();
+
+function renderMeetRow(m) {
+  const isUpcoming = !m.rows.some((r) => r.event) && m.rows[0].status === 'Upcoming';
+  const marks = m.rows
+    .filter((r) => r.event)
+    .map((r) => {
+      const wind = r.wind ? ` <span class="wind">${escapeHtml(r.wind)}</span>` : '';
+      const pr = r.isPR ? ' <span class="badge-pr">PR</span>' : (r.isSB ? ' <span class="badge-sb">SB</span>' : '');
+      const w = r.windAided ? ' <span class="badge-w" title="Wind-aided (over +2.0 m/s)">w</span>' : '';
+      const body = `<span class="ev-lbl">${escapeHtml(r.event)}</span> <strong>${escapeHtml(r.mark || '\u2014')}</strong>${wind}${w}${pr}`;
+      const href = safeUrl(r.link);
+      const content = href ? `<a href="${href}" target="_blank" rel="noopener">${body}</a>` : body;
+      return `<span class="mark-chip">${content}</span>`;
+    }).join('');
+  let statusCell = marks;
+  if (!m.rows.some((r) => r.event)) {
+    const r0 = m.rows[0];
+    const planned = r0.eventRaw && !NON_RESULT.test(r0.eventRaw)
+      ? splitEvents(r0.eventRaw).map(normalizeEvent).join(', ')
+      : '';
+    const plannedHtml = planned ? `<span class="planned-events">${escapeHtml(planned)}</span>` : '';
+    const badgeHtml = isUpcoming
+      ? `<span class="badge-upcoming">Upcoming</span>`
+      : `<span class="muted">${escapeHtml(r0.status || '')}</span>`;
+    statusCell = `${plannedHtml}${badgeHtml}`;
+  }
+  const envTag = (!isUpcoming && m.env)
+    ? `<span class="tag-${escapeHtml(m.env.toLowerCase())} meet-env">${escapeHtml(m.env)}</span>`
+    : '';
+  return `<tr class="meet-row${isUpcoming ? ' is-upcoming' : ''}">
+    <td class="meet-date">${fmtDate(m.date)}</td>
+    <td class="meet-name">${escapeHtml(m.meet)}${envTag}</td>
+    <td class="meet-marks">${statusCell}</td>
+  </tr>`;
+}
+
 function renderSeasons() {
+  const f = currentFilters();
   const filtered = applyFilters(ALL);
+  const autoExpandUpcoming = !!(f.season || f.q);
   let html = '';
   for (const seasonName of seasonsSorted()) {
     const rows = filtered.filter((r) => r.season === seasonName);
@@ -683,43 +723,46 @@ function renderSeasons() {
       if (!meets.has(key)) meets.set(key, { date: r.date, meet: r.meet, env: r.env, rows: [] });
       meets.get(key).rows.push(r);
     }
-    const sortedMeets = [...meets.values()].sort((a, b) =>
-      (b.date ? b.date.getTime() : 0) - (a.date ? a.date.getTime() : 0));
-    const meetRows = sortedMeets.map((m) => {
-      const marks = m.rows
-        .filter((r) => r.event)
-        .map((r) => {
-          const wind = r.wind ? ` <span class="wind">${escapeHtml(r.wind)}</span>` : '';
-          const pr = r.isPR ? ' <span class="badge-pr">PR</span>' : (r.isSB ? ' <span class="badge-sb">SB</span>' : '');
-          const w = r.windAided ? ' <span class="badge-w" title="Wind-aided (over +2.0 m/s)">w</span>' : '';
-          const body = `${escapeHtml(r.event)} <strong>${escapeHtml(r.mark || '\u2014')}</strong>${wind}${w}${pr}`;
-          const href = safeUrl(r.link);
-          const content = href ? `<a href="${href}" target="_blank" rel="noopener">${body}</a>` : body;
-          return `<span class="mark-chip">${content}</span>`;
-        }).join('');
-      let statusCell = marks;
-      if (!m.rows.some((r) => r.event)) {
-        const r0 = m.rows[0];
-        const planned = r0.eventRaw && !NON_RESULT.test(r0.eventRaw)
-          ? splitEvents(r0.eventRaw).map(normalizeEvent).join(', ')
-          : '';
-        const text = [planned, r0.status].filter(Boolean).join(' · ');
-        statusCell = `<span class="muted">${escapeHtml(text)}</span>`;
-      }
-      return `<tr class="meet-row">
-        <td class="meet-date">${fmtDate(m.date)}</td>
-        <td class="meet-name">${escapeHtml(m.meet)}</td>
-        <td class="meet-marks">${statusCell}</td>
-      </tr>`;
-    }).join('');
-    const meetLabel = sortedMeets.length === 1 ? 'meet' : 'meets';
+    const allMeets = [...meets.values()];
+    const upcomingMeets = allMeets
+      .filter((m) => !m.rows.some((r) => r.event) && m.rows[0].status === 'Upcoming')
+      .sort((a, b) => (a.date ? a.date.getTime() : Infinity) - (b.date ? b.date.getTime() : Infinity));
+    const pastMeets = allMeets
+      .filter((m) => m.rows.some((r) => r.event) || m.rows[0].status !== 'Upcoming')
+      .sort((a, b) => (b.date ? b.date.getTime() : 0) - (a.date ? a.date.getTime() : 0));
+
+    const canCollapse = !autoExpandUpcoming && upcomingMeets.length > UPCOMING_PREVIEW;
+    const isExpanded = expandedUpcomingSeasons.has(seasonName);
+    const shownUpcoming = (canCollapse && !isExpanded)
+      ? upcomingMeets.slice(0, UPCOMING_PREVIEW)
+      : upcomingMeets;
+
+    const meetRows = shownUpcoming.concat(pastMeets).map(renderMeetRow).join('');
+    const countParts = [];
+    if (pastMeets.length) countParts.push(`${pastMeets.length} ${pastMeets.length === 1 ? 'meet' : 'meets'}`);
+    if (upcomingMeets.length) countParts.push(`${upcomingMeets.length} upcoming`);
+    const toggleBtn = canCollapse
+      ? `<button type="button" class="pill-btn upcoming-toggle" data-season="${escapeHtml(seasonName)}" aria-expanded="${isExpanded}">${isExpanded ? 'Show fewer \u25B4' : `All ${upcomingMeets.length} \u25BE`}</button>`
+      : '';
+
     html += `<div class="season-block">
-      <div class="season-title"><h3>${escapeHtml(seasonName)}</h3><span class="count">${sortedMeets.length} ${meetLabel}</span></div>
+      <div class="season-title">
+        <div class="season-title-left"><h3>${escapeHtml(seasonName)}</h3><span class="count">${countParts.join(' · ')}</span></div>
+        ${toggleBtn}
+      </div>
       <div class="table-wrap"><table class="season-table"><tbody>${meetRows}</tbody></table></div>
     </div>`;
   }
   $('#results-area').innerHTML = html || `<p class="muted">No meets match your filters.</p>`;
   $('#result-count').textContent = '';
+  document.querySelectorAll('.upcoming-toggle').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const s = btn.dataset.season;
+      if (expandedUpcomingSeasons.has(s)) expandedUpcomingSeasons.delete(s);
+      else expandedUpcomingSeasons.add(s);
+      renderSeasons();
+    });
+  });
 }
 
 /* ------------------------------ Chart ------------------------------------ */
@@ -767,6 +810,12 @@ function hideChartTooltip() {
   document.querySelectorAll('.chart-pt.active').forEach((el) => el.classList.remove('active'));
 }
 
+function syncActivePR(event) {
+  document.querySelectorAll('.pr-entry[data-event]').forEach((el) => {
+    el.classList.toggle('active', el.dataset.event === event);
+  });
+}
+
 function renderChart() {
   const svg = $('#chart');
   const ySvg = $('#chart-yaxis');
@@ -778,6 +827,7 @@ function renderChart() {
   const event = $('#c-event').value;
   const env = $('#c-env').value;
   const season = $('#c-season').value;
+  syncActivePR(event);
   if (!event) {
     clearChart(svg, ySvg);
     note.textContent = season
@@ -801,19 +851,20 @@ function renderChart() {
   const isNarrow = typeof window !== 'undefined' && window.innerWidth <= 640;
   lastChartNarrow = isNarrow;
   const N = pts.length;
-  const H = isNarrow ? 260 : 340;
-  const yAxisW = isNarrow ? 50 : 60;
-  const pad = { l: 24, r: 24, t: 18, b: 40 };
+  const H = isNarrow ? 250 : 320;
+  const yAxisW = isNarrow ? 48 : 58;
+  const pad = { l: 26, r: 24, t: 24, b: 36 };
   const gap = isNarrow ? 50 : 56;                   // horizontal px per performance
   const minPlotW = Math.max((wrap.clientWidth || 300) - pad.l - pad.r, 220);
   const plotW = Math.max((N - 1) * gap, minPlotW);
   const W = pad.l + pad.r + plotW;
   const plotH = H - pad.t - pad.b;
+  const baseY = H - pad.b;
   pts.forEach((p, i) => { p._i = i; });
 
   const ys = pts.map((p) => p.value);
   let yMin = Math.min(...ys), yMax = Math.max(...ys);
-  const yPad = (yMax - yMin) * 0.12 || Math.max(0.1, yMax * 0.02);
+  const yPad = (yMax - yMin) * 0.14 || Math.max(0.1, yMax * 0.02);
   yMin -= yPad; yMax += yPad;
 
   // Equal spacing per performance (ordinal x) so closely-dated meets stay readable.
@@ -827,38 +878,59 @@ function renderChart() {
     const y = yOf(t);
     grid += `<line class="chart-grid" x1="0" y1="${y.toFixed(1)}" x2="${W - pad.r}" y2="${y.toFixed(1)}"/>`;
     const lbl = escapeHtml(formatYTick(t, isField));
-    yLabels += `<text class="chart-label" x="${yAxisW - 8}" y="${(y + 3).toFixed(1)}" text-anchor="end">${lbl}</text>`;
+    yLabels += `<text class="chart-label" x="${yAxisW - 8}" y="${(y + 3.5).toFixed(1)}" text-anchor="end">${lbl}</text>`;
   }
 
   // one date label per point
   let xLabels = '';
   pts.forEach((p, i) => {
     const lab = p.date.toLocaleDateString('en-US', { month: 'short' }) + " '" + String(p.date.getFullYear()).slice(2);
-    xLabels += `<text class="chart-label" x="${xOf(i).toFixed(1)}" y="${H - pad.b + 18}" text-anchor="middle">${lab}</text>`;
+    xLabels += `<text class="chart-label" x="${xOf(i).toFixed(1)}" y="${baseY + 20}" text-anchor="middle">${lab}</text>`;
   });
 
-  // Trend line — segmented by season so seasons aren't connected to each other.
-  const bySeason = {};
-  pts.forEach((p) => { (bySeason[p.season] = bySeason[p.season] || []).push(p); });
+  // Trend line + soft area fill, segmented by season with subtle season markers.
+  const seasonGroups = [];
+  pts.forEach((p) => {
+    const last = seasonGroups[seasonGroups.length - 1];
+    if (!last || last.season !== p.season) seasonGroups.push({ season: p.season, pts: [p] });
+    else last.pts.push(p);
+  });
+  let seasonMarks = '';
+  let areas = '';
   let lines = '';
-  for (const seasonPts of Object.values(bySeason)) {
-    if (seasonPts.length < 2) continue; // a lone point needs no line
-    const d = seasonPts
+  seasonGroups.forEach((g, gi) => {
+    const firstX = xOf(g.pts[0]._i);
+    const lastX = xOf(g.pts[g.pts.length - 1]._i);
+    if (seasonGroups.length > 1) {
+      if (gi > 0) {
+        const prevLastX = xOf(seasonGroups[gi - 1].pts[seasonGroups[gi - 1].pts.length - 1]._i);
+        const sepX = ((prevLastX + firstX) / 2).toFixed(1);
+        seasonMarks += `<line class="chart-season-sep" x1="${sepX}" y1="${pad.t - 10}" x2="${sepX}" y2="${baseY}"/>`;
+      }
+      const tagX = (firstX).toFixed(1);
+      seasonMarks += `<text class="chart-season-tag" x="${tagX}" y="${pad.t - 9}" text-anchor="middle">${escapeHtml(g.season)}</text>`;
+    }
+    if (g.pts.length < 2) return; // a lone point needs no line
+    const lineD = g.pts
       .map((p, i) => `${i ? 'L' : 'M'}${xOf(p._i).toFixed(1)},${yOf(p.value).toFixed(1)}`)
       .join(' ');
-    lines += `<path class="chart-line" d="${d}"/>`;
-  }
+    areas += `<path class="chart-area" d="${lineD} L${lastX.toFixed(1)},${baseY} L${firstX.toFixed(1)},${baseY} Z"/>`;
+    lines += `<path class="chart-line" d="${lineD}"/>`;
+  });
+
   const best = PRS[event];
   let circles = '';
   let hits = '';
   pts.forEach((p, i) => {
     const cls = ['chart-pt', p.env === 'Outdoor' ? 'outdoor' : 'indoor'];
     if (p.handTimed) cls.push('hand');
-    if (p === best) cls.push('pr');
+    const isBest = p === best;
+    if (isBest) cls.push('pr');
     else if (p.isSB) cls.push('sb');
     const cx = xOf(p._i).toFixed(1);
     const cy = yOf(p.value).toFixed(1);
-    circles += `<circle class="${cls.join(' ')}" cx="${cx}" cy="${cy}" r="4.5" data-i="${i}"/>`;
+    const r = isBest ? '5.5' : '4.25';
+    circles += `<circle class="${cls.join(' ')}" cx="${cx}" cy="${cy}" r="${r}" data-i="${i}"/>`;
     hits += `<circle class="chart-hit" cx="${cx}" cy="${cy}" r="14" data-i="${i}"/>`;
   });
 
@@ -868,18 +940,24 @@ function renderChart() {
     ySvg.style.width = yAxisW + 'px';
     ySvg.style.height = H + 'px';
     ySvg.innerHTML =
-      `<line class="chart-axis" x1="${yAxisW - 0.5}" y1="${pad.t}" x2="${yAxisW - 0.5}" y2="${H - pad.b}"/>` +
+      `<line class="chart-axis" x1="${yAxisW - 0.5}" y1="${pad.t - 6}" x2="${yAxisW - 0.5}" y2="${baseY}"/>` +
       yLabels;
   }
+
+  const defs = `<defs><linearGradient id="chart-area-grad" x1="0" y1="0" x2="0" y2="1">` +
+    `<stop offset="0%" stop-color="var(--accent)" stop-opacity="0.18"/>` +
+    `<stop offset="100%" stop-color="var(--accent)" stop-opacity="0"/>` +
+    `</linearGradient></defs>`;
 
   svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
   svg.style.width = W + 'px';
   svg.style.height = H + 'px';
   svg.style.maxWidth = 'none';
   svg.innerHTML =
-    `<line class="chart-axis" x1="0" y1="${H - pad.b}" x2="${W - pad.r}" y2="${H - pad.b}"/>` +
-    grid + xLabels +
-    lines + circles + hits;
+    defs +
+    `<line class="chart-axis" x1="0" y1="${baseY}" x2="${W - pad.r}" y2="${baseY}"/>` +
+    grid + seasonMarks + xLabels +
+    areas + lines + circles + hits;
 
   // Start scrolled to the most recent performances.
   wrap.scrollLeft = wrap.scrollWidth;
@@ -891,7 +969,7 @@ function renderChart() {
     `<span><span class="dot hand"></span>Hand-timed</span>` +
     `<span><span class="dot sb"></span>Season best</span>` +
     `<span><span class="dot pr"></span>PR</span>` +
-    `<span>${isField ? 'Higher = farther' : 'Lower = faster'}</span>` +
+    `<span class="legend-hint">${isField ? 'Higher = farther' : 'Lower = faster'}</span>` +
     `</span>`;
 
   let pinnedIdx = null;
@@ -902,7 +980,7 @@ function renderChart() {
     const cy = yOf(p.value);
     ptEls.forEach((el, j) => el.classList.toggle('active', j === idx));
     tip.innerHTML = `<strong>${escapeHtml(p.mark)}${p.wind ? ' ' + escapeHtml(p.wind) : ''}</strong>` +
-      `${p.windAided ? ' <span style="color:#e67e22">wind-aided</span>' : ''}` +
+      `${p.windAided ? ' <span style="color:#f0953c">wind-aided</span>' : ''}` +
       `${p.handTimed ? ' (hand)' : ''}<br>${escapeHtml(p.meet)}<br>${fmtDate(p.date)} · ${escapeHtml(p.env)}`;
     tip.classList.remove('hidden');
     const halfW = tip.offsetWidth / 2;
@@ -940,6 +1018,24 @@ function updatePRToggle(total) {
   btn.textContent = expanded ? 'Show less \u25B4' : `All ${total} \u25BE`;
 }
 
+function selectChartEvent(ev) {
+  const sel = $('#c-event');
+  if (![...sel.options].some((o) => o.value === ev)) {
+    $('#c-season').value = '';
+    $('#c-env').value = '';
+    refreshChartEvents();
+  }
+  sel.value = ev;
+  renderChart();
+  const card = $('#chart-card');
+  if (card) {
+    const rect = card.getBoundingClientRect();
+    if (rect.top < 56 || rect.top > window.innerHeight * 0.55) {
+      card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }
+}
+
 function renderPRs() {
   const order = ['60m', '100m', '200m', '400m', '60m Hurdles', '100m Hurdles', '110m Hurdles',
     'Long Jump', 'Triple Jump', 'High Jump'];
@@ -960,16 +1056,20 @@ function renderPRs() {
           `${legal.wind ? ` <span class="wind">${escapeHtml(legal.wind)}</span>` : ''} · ${fmtDate(legal.date)}</div>`;
       }
     }
-    return `<div class="pr-entry">
+    return `<button type="button" class="pr-entry" data-event="${escapeHtml(k)}" title="Show ${escapeHtml(k)} progression">
         <div class="pr-row">
           <span class="pr-ev">${escapeHtml(k)}</span>
           <span class="pr-mk">${escapeHtml(r.mark)}${r.wind ? ` <span class="wind">${escapeHtml(r.wind)}</span>` : ''}${w}</span>
         </div>
         <div class="pr-meta">${escapeHtml(r.meet)} · ${fmtDate(r.date)}</div>
         ${legalLine}
-      </div>`;
+      </button>`;
   }).join('');
   $('#pr-list').innerHTML = html || '<p class="muted">No PRs yet.</p>';
+  document.querySelectorAll('.pr-entry[data-event]').forEach((btn) => {
+    btn.addEventListener('click', () => selectChartEvent(btn.dataset.event));
+  });
+  syncActivePR($('#c-event').value);
   updatePRToggle(keys.length);
 }
 
@@ -1025,7 +1125,22 @@ function bindControls() {
   });
 }
 
+function renderNextMeet() {
+  const el = $('#next-meet');
+  if (!el) return;
+  const next = ALL
+    .filter((r) => r.status === 'Upcoming' && r.date)
+    .sort((a, b) => a.date - b.date)[0];
+  if (!next) { el.classList.add('hidden'); return; }
+  const planned = next.eventRaw && !NON_RESULT.test(next.eventRaw)
+    ? ` (${splitEvents(next.eventRaw).map(normalizeEvent).join(', ')})`
+    : '';
+  el.innerHTML = `Next up · <strong>${fmtDate(next.date)}</strong> — ${escapeHtml(next.meet)}${escapeHtml(planned)}`;
+  el.classList.remove('hidden');
+}
+
 function renderStats() {
+  renderNextMeet();
   const completed = ALL.filter((r) => r.event && r.mark);
   const marks = ALL.filter((r) => r.value != null).length;
   const meets = new Set(completed.map((r) => `${r.date ? r.date.getTime() : 0}|${r.meet}`)).size;

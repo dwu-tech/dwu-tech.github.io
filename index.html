@@ -5,9 +5,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Darren Wu · Track &amp; Field Results</title>
     <meta name="description" content="Complete track and field meet results for Darren Wu — including meets not listed on Athletic.net." />
-    <link href="https://fonts.googleapis.com/css2?family=Comfortaa:wght@400;700&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="styles.css?v=4" />
-    <script src="theme.js?v=2"></script>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="styles.css?v=5" />
+    <script src="theme.js?v=3"></script>
 </head>
 <body>
     <header class="site-header">
@@ -16,22 +18,30 @@
             <div class="nav-links">
                 <a href="index.html" class="active">Results</a>
                 <a href="https://www.athletic.net/athlete/31853361/track-and-field/all" target="_blank" rel="noopener">Athletic.net</a>
-                <span class="swatches" id="swatches" role="group" aria-label="Accent color">
-                    <button class="swatch" type="button" onclick="setAccent('default')" data-accent="default" title="Blue" style="--sw:#3b7bed"></button>
-                    <button class="swatch" type="button" onclick="setAccent('green')" data-accent="green" title="Green" style="--sw:#16a34a"></button>
-                    <button class="swatch" type="button" onclick="setAccent('violet')" data-accent="violet" title="Violet" style="--sw:#8b5cf6"></button>
-                    <button class="swatch" type="button" onclick="setAccent('amber')" data-accent="amber" title="Amber" style="--sw:#f59e0b"></button>
-                    <button class="swatch" type="button" onclick="setAccent('rose')" data-accent="rose" title="Rose" style="--sw:#e11d48"></button>
-                    <button class="swatch" type="button" onclick="setAccent('teal')" data-accent="teal" title="Teal" style="--sw:#0d9488"></button>
-                </span>
-                <button id="theme-toggle" class="theme-btn" type="button" onclick="toggleTheme()" aria-label="Toggle dark mode">🌙</button>
+                <div class="accent-picker" id="accent-picker">
+                    <button id="accent-btn" class="icon-btn" type="button" aria-label="Choose accent color" aria-haspopup="true" aria-expanded="false" title="Accent color">
+                        <span class="accent-dot"></span>
+                    </button>
+                    <div class="accent-menu hidden" id="accent-menu" role="group" aria-label="Accent color">
+                        <button class="swatch" type="button" onclick="setAccent('default')" data-accent="default" title="Blue" aria-label="Blue" style="--sw:#3b7bed"></button>
+                        <button class="swatch" type="button" onclick="setAccent('green')" data-accent="green" title="Green" aria-label="Green" style="--sw:#16a34a"></button>
+                        <button class="swatch" type="button" onclick="setAccent('violet')" data-accent="violet" title="Violet" aria-label="Violet" style="--sw:#8b5cf6"></button>
+                        <button class="swatch" type="button" onclick="setAccent('amber')" data-accent="amber" title="Amber" aria-label="Amber" style="--sw:#f59e0b"></button>
+                        <button class="swatch" type="button" onclick="setAccent('rose')" data-accent="rose" title="Rose" aria-label="Rose" style="--sw:#e11d48"></button>
+                        <button class="swatch" type="button" onclick="setAccent('teal')" data-accent="teal" title="Teal" aria-label="Teal" style="--sw:#0d9488"></button>
+                    </div>
+                </div>
+                <button id="theme-toggle" class="icon-btn theme-btn" type="button" onclick="toggleTheme()" aria-label="Toggle dark mode">🌙</button>
             </div>
         </nav>
     </header>
 
     <main class="container">
-        <section class="card">
-            <h1>Track &amp; Field Results</h1>
+        <section class="hero">
+            <div class="hero-top">
+                <h1>Track &amp; Field Results</h1>
+                <p class="next-meet hidden" id="next-meet"></p>
+            </div>
             <div class="stats" id="stats"></div>
         </section>
 
@@ -52,8 +62,10 @@
         <div id="content" class="hidden">
           <div class="layout">
             <div class="main">
-                <section class="card">
-                    <h2>Progression</h2>
+                <section class="card" id="chart-card">
+                    <div class="section-head">
+                        <h2>Progression</h2>
+                    </div>
                     <div class="controls controls-chart">
                         <div class="control control-wide">
                             <label for="c-event">Event</label>
@@ -79,7 +91,7 @@
                             <svg id="chart" role="img" aria-label="Performance progression chart"></svg>
                         </div>
                     </div>
-                    <p class="note" id="chart-note"></p>
+                    <div class="chart-footer" id="chart-note"></div>
                 </section>
 
                 <section class="card">
@@ -112,7 +124,7 @@
                             </div>
                         </div>
                     </div>
-                    <p class="note" id="result-count" style="margin-top:14px;"></p>
+                    <p class="result-count" id="result-count"></p>
                     <div id="results-area"></div>
                 </section>
             </div>
@@ -121,10 +133,10 @@
                 <section class="card pr-card" id="pr-card">
                     <div class="pr-header">
                         <h2>Personal Bests</h2>
-                        <button type="button" class="pr-toggle hidden" id="pr-toggle" aria-expanded="false"></button>
+                        <button type="button" class="pill-btn pr-toggle hidden" id="pr-toggle" aria-expanded="false"></button>
                     </div>
                     <div class="pr-list" id="pr-list"></div>
-                    <p class="note">Hand-timed marks (<code>h</code>) are excluded from PRs.</p>
+                    <p class="caption">Hand-timed marks (<code>h</code>) excluded · Tap an event to chart</p>
                 </section>
             </aside>
           </div>
@@ -136,6 +148,6 @@
     </footer>
 
     <script>document.getElementById('year').textContent = new Date().getFullYear();</script>
-    <script src="app.js?v=6"></script>
+    <script src="app.js?v=7"></script>
 </body>
 </html>
